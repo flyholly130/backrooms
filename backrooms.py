@@ -22,6 +22,24 @@ THE BACKROOMS - Escape
   ENTER           : スタート
   R               : リスタート（クリア / ゲームオーバー時）
   Q               : 終了
+
+スマホ（タッチ）/ マウス:
+  左下スティック  : 移動（アナログ）
+  ドラッグ        : 回転
+  JUMPボタン      : ジャンプ（タップ）
+  RUNボタン       : ダッシュ（タップでON/OFF）
+  CRCHボタン      : しゃがみ（タップでON/OFF）
+  画面タップ      : スタート / リスタート
+
+ゲームパッド（GAMEPAD1）:
+  左スティック    : 移動（アナログ）
+  右スティック左右: 回転（アナログ）
+  十字キー        : 移動
+  A               : ジャンプ / スタート / リスタート
+  B（押し続け）   : しゃがみ
+  LB / RB / X     : ダッシュ（押し続け）
+  START           : スタート / リスタート
+  BACK            : 終了
 """
 
 import pyxel
@@ -61,6 +79,12 @@ SHADE_MAPS = [
 FLOOR_SHADES = [4, 3, 2, 1, 0]  # 床の距離バンド色（近い→遠い）
 
 EXIT_POS = (14.5, 13.5)  # 脱出口の位置（鍵を2つ集めると開く）
+
+
+def _pad_axis(axis):
+    """ゲームパッドの軸入力を -1.0〜1.0 で返す（デッドゾーン 0.25 付き）"""
+    v = pyxel.btnv(axis) / 32767
+    return 0.0 if abs(v) < 0.25 else v
 
 
 class Map:
@@ -180,12 +204,12 @@ class Player:
         self.vz = 0.0
         self.is_grounded = True
 
-    def update(self, game_map):
+    def update(self, game_map, touch=None):
         self.is_moving = False
         rot_speed = 3.0
         move_speed = 0.045
 
-        is_crouching = pyxel.btn(pyxel.KEY_C)
+        is_crouching = pyxel.btn(pyxel.KEY_C) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_B) or (touch is not None and touch.crouch_toggle)
         target_height = -0.05 if is_crouching else self.base_height
         if is_crouching:
             move_speed = 0.026
@@ -195,11 +219,23 @@ class Player:
             self.angle = (self.angle - rot_speed) % 360
         if pyxel.btn(pyxel.KEY_RIGHT):
             self.angle = (self.angle + rot_speed) % 360
+        # ゲームパッド右スティックで回転（倒し具合で速さが変わる）
+        rx = _pad_axis(pyxel.GAMEPAD1_AXIS_RIGHTX)
+        if rx != 0.0:
+            self.angle = (self.angle + rx * rot_speed) % 360
 
-        if not is_crouching and (pyxel.btn(pyxel.KEY_LSHIFT) or pyxel.btn(pyxel.KEY_RSHIFT)):
+        # スマホ用: スティック以外の場所をドラッグすると回転（TouchControls経由）
+        if touch is not None and touch.turn_dx != 0:
+            self.angle = (self.angle + touch.turn_dx * 0.6) % 360
+
+        run_pad = pyxel.btn(pyxel.GAMEPAD1_BUTTON_LEFTSHOULDER) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_RIGHTSHOULDER) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_X)
+        run_touch = touch is not None and touch.run_toggle
+        if not is_crouching and (pyxel.btn(pyxel.KEY_LSHIFT) or pyxel.btn(pyxel.KEY_RSHIFT) or run_pad or run_touch):
             move_speed = 0.075
 
-        if pyxel.btnp(pyxel.KEY_SPACE) and self.is_grounded and not is_crouching:
+        jump_pad = pyxel.btnp(pyxel.GAMEPAD1_BUTTON_A)
+        jump_touch = touch is not None and touch.jump_edge
+        if (pyxel.btnp(pyxel.KEY_SPACE) or jump_pad or jump_touch) and self.is_grounded and not is_crouching:
             self.vz = 0.055
             self.is_grounded = False
 
@@ -220,28 +256,43 @@ class Player:
         right_y = pyxel.sin(self.angle + 90)
 
         mx = my = 0.0
-        if pyxel.btn(pyxel.KEY_UP) or pyxel.btn(pyxel.KEY_W):
+        if pyxel.btn(pyxel.KEY_UP) or pyxel.btn(pyxel.KEY_W) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_UP):
             mx += fwd_x
             my += fwd_y
             self.is_moving = True
-        if pyxel.btn(pyxel.KEY_DOWN) or pyxel.btn(pyxel.KEY_S):
+        if pyxel.btn(pyxel.KEY_DOWN) or pyxel.btn(pyxel.KEY_S) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_DOWN):
             mx -= fwd_x
             my -= fwd_y
             self.is_moving = True
-        if pyxel.btn(pyxel.KEY_D):
+        if pyxel.btn(pyxel.KEY_D) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_RIGHT):
             mx += right_x
             my += right_y
             self.is_moving = True
-        if pyxel.btn(pyxel.KEY_A):
+        if pyxel.btn(pyxel.KEY_A) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_LEFT):
             mx -= right_x
             my -= right_y
+            self.is_moving = True
+
+        # ゲームパッド左スティック（アナログ: 倒し具合で速さが変わる）
+        ax = _pad_axis(pyxel.GAMEPAD1_AXIS_LEFTX)
+        ay = _pad_axis(pyxel.GAMEPAD1_AXIS_LEFTY)
+        if ax != 0.0 or ay != 0.0:
+            mx += right_x * ax - fwd_x * ay
+            my += right_y * ax - fwd_y * ay
+            self.is_moving = True
+
+        # スマホ用バーチャルスティック（左スティックと同じ扱い）
+        if touch is not None and (touch.stick_x != 0.0 or touch.stick_y != 0.0):
+            mx += right_x * touch.stick_x - fwd_x * touch.stick_y
+            my += right_y * touch.stick_x - fwd_y * touch.stick_y
             self.is_moving = True
 
         if self.is_moving:
             length = (mx * mx + my * my) ** 0.5
             if length > 0:
-                mx = mx / length * move_speed
-                my = my / length * move_speed
+                speed_factor = min(1.0, length)
+                mx = mx / length * move_speed * speed_factor
+                my = my / length * move_speed * speed_factor
             next_x = self.x + mx
             next_y = self.y + my
             if game_map.is_free(next_x, self.y):
@@ -579,10 +630,122 @@ class Camera:
             pyxel.rectb(cx - w // 2, top, w, h, 14)
 
 
+class TouchControls:
+    """スマホ（タッチ）用バーチャルコントローラー。
+
+    Pyxelではタッチがマウスとして届くので、mouse入力で実装する。
+    PCでもマウスでそのまま使える。1本指前提のため、
+    ダッシュとしゃがみはタップでON/OFFするトグル式にした。
+
+    - 左下スティック: 移動（アナログ）
+    - それ以外の場所をドラッグ: 回転
+    - 右下ボタン: JUMP（タップ） / RUN（トグル） / CRCH=しゃがみ（トグル）
+    - 画面タップ: タイトルのスタート / リスタートにも使う
+    """
+
+    STICK_C = (44, SCREEN_H - 44)
+    STICK_R = 30
+    JUMP_C = (SCREEN_W - 44, SCREEN_H - 44)
+    JUMP_R = 24
+    RUN_C = (SCREEN_W - 106, SCREEN_H - 32)
+    RUN_R = 16
+    CROUCH_C = (SCREEN_W - 32, SCREEN_H - 106)
+    CROUCH_R = 16
+
+    def __init__(self):
+        self.enabled = False      # 一度でもタッチ/クリックしたらUIを表示
+        self.mode = None          # None / "stick" / "turn" / "button"
+        self.stick_x = 0.0        # -1.0〜1.0（右が+）
+        self.stick_y = 0.0        # -1.0〜1.0（上が-、パッド軸と同じ向き）
+        self.turn_dx = 0          # このフレームの回転ドラッグ量(px)
+        self.jump_edge = False    # このフレームにJUMPがタップされたか
+        self.tapped_edge = False  # このフレームにどこかがタップされたか
+        self.run_toggle = False
+        self.crouch_toggle = False
+        self._prev_pressed = False
+        self._prev_x = 0
+
+    @staticmethod
+    def _inside(x, y, center, r):
+        return (x - center[0]) ** 2 + (y - center[1]) ** 2 <= r * r
+
+    def update(self):
+        self.turn_dx = 0
+        self.jump_edge = False
+        self.tapped_edge = False
+
+        pressed = pyxel.btn(pyxel.MOUSE_BUTTON_LEFT)
+        mx, my = pyxel.mouse_x, pyxel.mouse_y
+
+        if pressed and not self._prev_pressed:
+            self.enabled = True
+            self.tapped_edge = True
+            if self._inside(mx, my, self.STICK_C, self.STICK_R + 16):
+                self.mode = "stick"
+            elif self._inside(mx, my, self.JUMP_C, self.JUMP_R + 6):
+                self.jump_edge = True
+                self.mode = "button"
+            elif self._inside(mx, my, self.RUN_C, self.RUN_R + 6):
+                self.run_toggle = not self.run_toggle
+                self.mode = "button"
+            elif self._inside(mx, my, self.CROUCH_C, self.CROUCH_R + 6):
+                self.crouch_toggle = not self.crouch_toggle
+                self.mode = "button"
+            else:
+                self.mode = "turn"
+                self._prev_x = mx
+        elif pressed and self._prev_pressed:
+            if self.mode == "turn":
+                self.turn_dx = mx - self._prev_x
+                self._prev_x = mx
+
+        if pressed and self.mode == "stick":
+            dx = (mx - self.STICK_C[0]) / 26
+            dy = (my - self.STICK_C[1]) / 26
+            length = (dx * dx + dy * dy) ** 0.5
+            if length > 1.0:
+                dx /= length
+                dy /= length
+            self.stick_x = dx
+            self.stick_y = dy
+        else:
+            self.stick_x = 0.0
+            self.stick_y = 0.0
+
+        if not pressed:
+            self.mode = None
+        self._prev_pressed = pressed
+
+    def draw(self):
+        if not self.enabled:
+            return
+        # スティック土台＋ノブ
+        cx, cy = self.STICK_C
+        pyxel.circ(cx, cy, self.STICK_R, 1)
+        pyxel.circb(cx, cy, self.STICK_R, 10)
+        kx = cx + int(self.stick_x * 18)
+        ky = cy + int(self.stick_y * 18)
+        pyxel.circ(kx, ky, 11, 3)
+        pyxel.circb(kx, ky, 11, 10)
+
+        self._draw_button(self.JUMP_C, self.JUMP_R, "JUMP", False)
+        self._draw_button(self.RUN_C, self.RUN_R, "RUN", self.run_toggle)
+        self._draw_button(self.CROUCH_C, self.CROUCH_R, "CRCH", self.crouch_toggle)
+
+    @staticmethod
+    def _draw_button(center, r, label, is_on):
+        cx, cy = center
+        pyxel.circ(cx, cy, r, 13 if is_on else 1)
+        pyxel.circb(cx, cy, r, 14 if is_on else 10)
+        pyxel.text(cx - len(label) * 2, cy - 3, label, 12)
+
+
 class App:
     def __init__(self):
         pyxel.init(SCREEN_W, SCREEN_H, title="THE BACKROOMS - Escape", fps=60)
+        pyxel.mouse(True)
         pyxel.colors[:] = BACKROOMS_PALETTE
+        self.touch = TouchControls()
         # 簡単な効果音
         pyxel.sounds[0].set("c4", "p", "7", "n", 8)    # アイテム取得
         pyxel.sounds[1].set("c3e3g3", "t", "7", "n", 12)  # 鍵取得
@@ -607,27 +770,34 @@ class App:
         ]
         self.play_frames = 0
         self.over_reason = ""
+        if hasattr(self, "touch"):
+            self.touch.run_toggle = False
+            self.touch.crouch_toggle = False
 
     # ---------- update ----------
     def update(self):
-        if pyxel.btnp(pyxel.KEY_Q):
+        self.touch.update()
+
+        if pyxel.btnp(pyxel.KEY_Q) or pyxel.btnp(pyxel.GAMEPAD1_BUTTON_BACK):
             pyxel.quit()
 
+        pad_start = pyxel.btnp(pyxel.GAMEPAD1_BUTTON_START) or pyxel.btnp(pyxel.GAMEPAD1_BUTTON_A)
+
         if self.state == "title":
-            if pyxel.btnp(pyxel.KEY_RETURN) or pyxel.btnp(pyxel.KEY_SPACE):
+            if pyxel.btnp(pyxel.KEY_RETURN) or pyxel.btnp(pyxel.KEY_SPACE) or pad_start or self.touch.tapped_edge:
                 self.init_game()
                 self.state = "play"
             return
 
         if self.state in ("clear", "over"):
-            if pyxel.btnp(pyxel.KEY_R):
+            if pyxel.btnp(pyxel.KEY_R) or pad_start or self.touch.tapped_edge:
                 self.init_game()
                 self.state = "play"
             return
 
         # play
         self.play_frames += 1
-        self.player.update(self.map)
+        self.player.update(self.map, self.touch)
         # Entity は少し遅れて動き出す（開始直後の理不尽な接近を防ぐ）
         if self.play_frames > 180:
             self.entity.update(self.map, self.player)
@@ -681,6 +851,7 @@ class App:
             exit_open=self.player.keys >= 2,
         )
         self._draw_hud()
+        self.touch.draw()
 
     def _draw_title(self):
         cy = SCREEN_H // 2
@@ -690,8 +861,10 @@ class App:
         self._text_center(cy - 16, "- ESCAPE -", 0)
         self._text_center(cy + 28, "FIND 2 KEYS AND REACH THE EXIT", 12)
         self._text_center(cy + 42, "DON'T LET IT CATCH YOU", 12)
+        self._text_center(cy + 58, "PAD: L-STICK MOVE / R-STICK TURN / A JUMP", 10)
+        self._text_center(cy + 70, "TOUCH: LEFT STICK + DRAG TO TURN", 10)
         if (pyxel.frame_count // 30) % 2 == 0:
-            self._text_center(cy + 64, "PRESS ENTER TO START", 11)
+            self._text_center(cy + 86, "PRESS ENTER / TAP TO START", 11)
 
     def _draw_hud(self):
         # 走査線（ベタ描き、網々にならないようディザは使わない）
@@ -708,7 +881,9 @@ class App:
         pyxel.text(6, 26, f"KEYS: {self.player.keys} / 2", 8)
         if self.player.keys >= 2:
             pyxel.text(6, 36, "GO TO THE EXIT!", 11)
-        pyxel.text(6, SCREEN_H - 10, "WASD:MOVE ARROWS:TURN SHIFT:RUN C:CROUCH SPACE:JUMP", 11)
+        if not self.touch.enabled:
+            pyxel.text(6, SCREEN_H - 20, "PAD: L-STICK MOVE R-STICK TURN A:JUMP LB/RB:RUN B:CROUCH", 10)
+            pyxel.text(6, SCREEN_H - 10, "WASD:MOVE ARROWS:TURN SHIFT:RUN C:CROUCH SPACE:JUMP", 11)
 
     @staticmethod
     def _text_center(y, text, col, bold=False):
@@ -733,7 +908,7 @@ class App:
         sec = self.play_frames // 60
         self._text_center(py + 28, f"TIME  {sec // 60:02}:{sec % 60:02}", 12)
         if (pyxel.frame_count // 30) % 2 == 0:
-            self._text_center(py + 42, "PRESS 'R' TO RESTART", 11)
+            self._text_center(py + 42, "PRESS R / TAP TO RESTART", 11)
 
 
 if __name__ == "__main__":
