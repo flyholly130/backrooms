@@ -24,8 +24,9 @@ THE BACKROOMS - Escape
   Q               : 終了
 
 スマホ（タッチ）/ マウス:
-  左下スティック  : 移動（アナログ）
-  ドラッグ        : 回転
+  左下スティック  : 上下=前進/後退、左右=回転（1本指で移動と視点を同時に操作）
+  TURN/STRFボタン : スティック左右の役割を「回転」「左右移動」で切替
+  ドラッグ        : 回転（細かい視点調整用）
   JUMPボタン      : ジャンプ（タップ）
   RUNボタン       : ダッシュ（タップでON/OFF）
   CRCHボタン      : しゃがみ（タップでON/OFF）
@@ -281,11 +282,25 @@ class Player:
             my += right_y * ax - fwd_y * ay
             self.is_moving = True
 
-        # スマホ用バーチャルスティック（左スティックと同じ扱い）
+        # スマホ用バーチャルスティック（1本で移動と視点を同時に操作する）
         if touch is not None and (touch.stick_x != 0.0 or touch.stick_y != 0.0):
-            mx += right_x * touch.stick_x - fwd_x * touch.stick_y
-            my += right_y * touch.stick_x - fwd_y * touch.stick_y
-            self.is_moving = True
+            if touch.stick_mode == "turn":
+                # 左右=回転、上下=前進/後退（斜め入力で進みながら曲がれる）
+                self.angle = (self.angle + touch.stick_x * rot_speed) % 360
+                # 回転後の向きで進むため、前方向を取り直す
+                fwd_x = pyxel.cos(self.angle)
+                fwd_y = pyxel.sin(self.angle)
+                right_x = pyxel.cos(self.angle + 90)
+                right_y = pyxel.sin(self.angle + 90)
+                if touch.stick_y != 0.0:
+                    mx += -fwd_x * touch.stick_y
+                    my += -fwd_y * touch.stick_y
+                    self.is_moving = True
+            else:
+                # strafeモード: 左右=左右移動（従来方式）
+                mx += right_x * touch.stick_x - fwd_x * touch.stick_y
+                my += right_y * touch.stick_x - fwd_y * touch.stick_y
+                self.is_moving = True
 
         if self.is_moving:
             length = (mx * mx + my * my) ** 0.5
@@ -637,10 +652,14 @@ class TouchControls:
     PCでもマウスでそのまま使える。1本指前提のため、
     ダッシュとしゃがみはタップでON/OFFするトグル式にした。
 
-    - 左下スティック: 移動（アナログ）
-    - それ以外の場所をドラッグ: 回転
+    - 左下スティック: 移動＋回転（1本指で同時にできる方式）
+        上下=前進/後退、左右=回転。MODEボタンで左右=左右移動に切替可
+    - それ以外の場所をドラッグ: 回転（細かい視点調整用）
     - 右下ボタン: JUMP（タップ） / RUN（トグル） / CRCH=しゃがみ（トグル）
     - 画面タップ: タイトルのスタート / リスタートにも使う
+
+    ※ Pyxelのタッチは1点のみ（マウス扱い）のため、ツインスティックは
+      物理的に不可能。そのためスティック1本で移動と回転を兼ねる方式にした。
     """
 
     STICK_C = (44, SCREEN_H - 44)
@@ -651,6 +670,8 @@ class TouchControls:
     RUN_R = 16
     CROUCH_C = (SCREEN_W - 32, SCREEN_H - 106)
     CROUCH_R = 16
+    MODE_C = (SCREEN_W - 32, 32)
+    MODE_R = 15
 
     def __init__(self):
         self.enabled = False      # 一度でもタッチ/クリックしたらUIを表示
@@ -662,6 +683,7 @@ class TouchControls:
         self.tapped_edge = False  # このフレームにどこかがタップされたか
         self.run_toggle = False
         self.crouch_toggle = False
+        self.stick_mode = "turn"  # "turn": スティック左右=回転 / "strafe": 左右=左右移動
         self._prev_pressed = False
         self._prev_x = 0
 
@@ -690,6 +712,9 @@ class TouchControls:
                 self.mode = "button"
             elif self._inside(mx, my, self.CROUCH_C, self.CROUCH_R + 6):
                 self.crouch_toggle = not self.crouch_toggle
+                self.mode = "button"
+            elif self._inside(mx, my, self.MODE_C, self.MODE_R + 6):
+                self.stick_mode = "strafe" if self.stick_mode == "turn" else "turn"
                 self.mode = "button"
             else:
                 self.mode = "turn"
@@ -731,6 +756,7 @@ class TouchControls:
         self._draw_button(self.JUMP_C, self.JUMP_R, "JUMP", False)
         self._draw_button(self.RUN_C, self.RUN_R, "RUN", self.run_toggle)
         self._draw_button(self.CROUCH_C, self.CROUCH_R, "CRCH", self.crouch_toggle)
+        self._draw_button(self.MODE_C, self.MODE_R, "TURN" if self.stick_mode == "turn" else "STRF", self.stick_mode == "strafe")
 
     @staticmethod
     def _draw_button(center, r, label, is_on):
@@ -862,7 +888,7 @@ class App:
         self._text_center(cy + 28, "FIND 2 KEYS AND REACH THE EXIT", 12)
         self._text_center(cy + 42, "DON'T LET IT CATCH YOU", 12)
         self._text_center(cy + 58, "PAD: L-STICK MOVE / R-STICK TURN / A JUMP", 10)
-        self._text_center(cy + 70, "TOUCH: LEFT STICK + DRAG TO TURN", 10)
+        self._text_center(cy + 70, "TOUCH: STICK = MOVE + TURN", 10)
         if (pyxel.frame_count // 30) % 2 == 0:
             self._text_center(cy + 86, "PRESS ENTER / TAP TO START", 11)
 
