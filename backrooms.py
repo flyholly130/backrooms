@@ -27,28 +27,38 @@ THE BACKROOMS - Escape
 import pyxel
 from collections import deque
 
-SCREEN_W = 240
-SCREEN_H = 160
-TEX_SIZE = 32
+SCREEN_W = 320
+SCREEN_H = 240
+TEX_SIZE = 64
 
+# 色そのものを暗くしたパレット（黒の網々＝ディザには頼らない）
 BACKROOMS_PALETTE = [
-    0x1A1408,  # 0: 深い闇・影
-    0x362A10,  # 1: 暗い影
-    0x453311,  # 2: 暗い床・幅木
-    0x63501D,  # 3: 湿ったカーペット（暗め）
-    0x7D6425,  # 4: 湿ったカーペット（基本）
-    0x9A7C2E,  # 5: 汚れた壁紙・シミ
-    0xB08D33,  # 6: 黄色い壁紙（中間）
-    0xC7A33F,  # 7: 黄色い壁紙（基本）※全体を暗めに調整
-    0xE3C566,  # 8: 黄色い壁紙（ハイライト）
-    0x7A7350,  # 9: 天井タイル（暗め）
-    0x99916C,  # 10: 天井タイル（明るめ）
-    0xF2E3A0,  # 11: 蛍光灯
-    0xFFFFFF,  # 12: 白・UI文字
-    0x8A1C1C,  # 13: 警告・赤系
-    0xC92A2A,  # 14: 警告・鮮赤
-    0x381212,  # 15: 暗赤
+    0x100C04,  # 0: 深い闇・影
+    0x261E0B,  # 1: 暗い影
+    0x32250C,  # 2: 暗い床・幅木
+    0x473915,  # 3: 湿ったカーペット（暗め）
+    0x5A481B,  # 4: 湿ったカーペット（基本）
+    0x6E5921,  # 5: 汚れた壁紙・シミ
+    0x7E6625,  # 6: 黄色い壁紙（中間）
+    0x8F752D,  # 7: 黄色い壁紙（基本）
+    0xA38E49,  # 8: 黄色い壁紙（ハイライト）
+    0x585239,  # 9: 天井タイル（暗め）
+    0x6E684E,  # 10: 天井タイル（明るめ）
+    0xAEA374,  # 11: 蛍光灯
+    0xE8E8E8,  # 12: 白・UI文字
+    0x631414,  # 13: 警告・赤系
+    0x922020,  # 14: 警告・鮮赤
+    0x280D0D,  # 15: 暗赤
 ]
+
+# 距離シェーディング用: テクスチャ色 → 暗い色への置き換え表（ディザの代わり）
+SHADE_MAPS = [
+    {},  # 0: 近い（そのまま）
+    {8: 7, 7: 6, 6: 5, 5: 3, 11: 10, 2: 2},   # 1: 少し暗い
+    {8: 6, 7: 5, 6: 3, 5: 2, 11: 9, 2: 1},     # 2: 暗い
+    {8: 3, 7: 2, 6: 2, 5: 1, 11: 2, 2: 1},     # 3: かなり暗い
+]
+FLOOR_SHADES = [4, 3, 2, 1, 0]  # 床の距離バンド色（近い→遠い）
 
 EXIT_POS = (14.5, 13.5)  # 脱出口の位置（鍵を2つ集めると開く）
 
@@ -82,10 +92,10 @@ class Map:
         img = pyxel.images[0]
         for y in range(TEX_SIZE):
             for x in range(TEX_SIZE):
-                stain = pyxel.noise(x * 0.18, y * 0.18)
-                stripe = (x % 4 == 0) or (x % 8 == 1)
+                stain = pyxel.noise(x * 0.09, y * 0.09)
+                stripe = (x % 8 == 0) or (x % 16 in (2, 3))
 
-                if y < 2 or y >= TEX_SIZE - 3:
+                if y < 4 or y >= TEX_SIZE - 6:
                     col = 2
                 elif stain < -0.3:
                     col = 5
@@ -97,9 +107,9 @@ class Map:
                     col = 7
 
                 img.pset(x, y, col)
-                if 3 <= y <= 5 and 6 <= x <= 25:
+                if 6 <= y <= 11 and 12 <= x <= 51:
                     img.pset(x + TEX_SIZE, y, 11)
-                elif (y == 2 or y == 6) and 5 <= x <= 26:
+                elif (y in (4, 5, 12, 13)) and 10 <= x <= 53:
                     img.pset(x + TEX_SIZE, y, 5)
                 else:
                     img.pset(x + TEX_SIZE, y, col)
@@ -165,7 +175,7 @@ class Player:
         self.is_moving = False
         self.battery = 100.0
         self.keys = 0
-        self.base_height = 0.15
+        self.base_height = 0.32
         self.z = self.base_height
         self.vz = 0.0
         self.is_grounded = True
@@ -176,7 +186,7 @@ class Player:
         move_speed = 0.045
 
         is_crouching = pyxel.btn(pyxel.KEY_C)
-        target_height = -0.22 if is_crouching else self.base_height
+        target_height = -0.05 if is_crouching else self.base_height
         if is_crouching:
             move_speed = 0.026
 
@@ -293,11 +303,22 @@ class Camera:
         self.fov = fov
         self.z_buffer = [0.0] * SCREEN_W
 
-    def _distance_shade(self, dist, near_dist=3.5, fade_span=9.0, min_shade=0.35):
-        if dist <= near_dist:
-            return 1.0
-        extra = (dist - near_dist) / fade_span
-        return max(min_shade, min(1.0, 1.0 - extra))
+    @staticmethod
+    def _shade_level(dist, side=0, is_dim=False):
+        """距離 → シェード段階 0(明)〜3(暗)。ディザではなく色そのもので暗くする"""
+        if dist < 2.5:
+            level = 0
+        elif dist < 4.5:
+            level = 1
+        elif dist < 7.5:
+            level = 2
+        else:
+            level = 3
+        if side == 1:
+            level += 1
+        if is_dim:
+            level += 1
+        return min(3, level)
 
     def _project(self, player, wx, wy):
         """ワールド座標 → (画面X, 前方距離) 。後ろなら None"""
@@ -320,8 +341,11 @@ class Camera:
         flicker = pyxel.noise(pyxel.frame_count * 0.25, 0)
         is_light_dim = (flicker < -0.35) or (player.battery <= 0)
 
-        ceil_col = 9 if is_light_dim else 10
-        pyxel.rect(0, 0, SCREEN_W, max(0, horizon), ceil_col)
+        # 天井（奥は暗く、手前は少し明るくの2バンド、ベタ塗り）
+        h0 = max(0, horizon)
+        pyxel.rect(0, 0, SCREEN_W, h0, 9 if is_light_dim else 10)
+        if not is_light_dim and h0 > 4:
+            pyxel.rect(0, 0, SCREEN_W, h0 // 2, 9)
 
         eye_scale = 0.5 + player.z
         floor_start = max(0, horizon)
@@ -330,12 +354,9 @@ class Camera:
             if p <= 0:
                 continue
             row_distance = (eye_scale * SCREEN_H) / p
-            shade = self._distance_shade(row_distance, near_dist=3.0, fade_span=9.0, min_shade=0.35)
-            if is_light_dim:
-                shade *= 0.75
-            pyxel.dither(shade)
-            pyxel.rect(0, y, SCREEN_W, 1, 4)
-            pyxel.dither(1.0)
+            band = self._shade_level(row_distance)
+            idx = band + (1 if is_light_dim else 0)
+            pyxel.rect(0, y, SCREEN_W, 1, FLOOR_SHADES[min(len(FLOOR_SHADES) - 1, idx)])
 
         for screen_x in range(SCREEN_W):
             ray_angle = (player.angle - self.fov / 2) + (screen_x / SCREEN_W) * self.fov
@@ -395,15 +416,10 @@ class Camera:
             line_height = int(SCREEN_H / perp_wall_dist)
             draw_start = int(-line_height / 2 + horizon + (cam_z_offset / perp_wall_dist))
 
-            shade = self._distance_shade(perp_wall_dist, near_dist=3.5, fade_span=9.0, min_shade=0.35)
-            if side == 1:
-                shade *= 0.85
-            if is_light_dim:
-                shade *= 0.75
-            shade = max(0.3, min(1.0, shade))
-
-            pyxel.rect(screen_x, draw_start, 1, line_height, 0)
-            pyxel.dither(shade)
+            # 距離に応じてパレット置換で色そのものを暗くする（ディザなし）
+            level = self._shade_level(perp_wall_dist, side=side, is_dim=is_light_dim)
+            for src, dst in SHADE_MAPS[level].items():
+                pyxel.pal(src, dst)
             pyxel.blt(
                 screen_x,
                 draw_start,
@@ -414,7 +430,7 @@ class Camera:
                 TEX_SIZE,
                 scale=line_height / TEX_SIZE,
             )
-            pyxel.dither(1.0)
+            pyxel.pal()
 
         # 遠いものから順に描くため、距離でソートしてビルボード描画
         billboards = []
@@ -446,7 +462,7 @@ class Camera:
         screen_x, center_z = proj
         if self._occluded(screen_x, center_z):
             return
-        size = int(12 / center_z)
+        size = int(18 / center_z)
         if size < 3:
             return
         # ふわふわ上下に浮かせて見つけやすくする
@@ -488,8 +504,8 @@ class Camera:
         screen_x, center_z = proj
         if self._occluded(screen_x, center_z):
             return
-        h = int(70 / center_z)
-        w = max(4, int(30 / center_z))
+        h = int(105 / center_z)
+        w = max(4, int(45 / center_z))
         if h < 6:
             return
         top = horizon + int((0.3 * SCREEN_H + cam_z_offset) / center_z) - h
@@ -504,8 +520,8 @@ class Camera:
         screen_x, center_z = proj
         if self._occluded(screen_x, center_z):
             return
-        h = int(88 / center_z)
-        w = max(4, int(30 / center_z))
+        h = int(132 / center_z)
+        w = max(4, int(45 / center_z))
         if h < 8:
             return
         base = horizon + int((0.3 * SCREEN_H + cam_z_offset) / center_z)
@@ -513,10 +529,10 @@ class Camera:
         cx = screen_x
         sway = int(pyxel.sin(pyxel.frame_count * 2 + int(entity.x * 20)) * max(1, w // 10))
 
-        # 周囲ににじむ黒いオーラ（ディザで半透明っぽく）
-        pyxel.dither(0.4)
-        pyxel.rect(cx - w, top - h // 10, w * 2, h + h // 8, 0)
-        pyxel.dither(1.0)
+        # 足元に落ちる楕円の影だけ（四角い背景は出さない）
+        shadow_w = int(w * 1.5)
+        shadow_h = max(2, h // 12)
+        pyxel.elli(cx - shadow_w // 2, base - shadow_h // 2, shadow_w, shadow_h, 0)
 
         head_r = max(2, w // 3)
         head_y = top + head_r
@@ -667,29 +683,20 @@ class App:
         self._draw_hud()
 
     def _draw_title(self):
+        cy = SCREEN_H // 2
         pyxel.rect(0, 0, SCREEN_W, SCREEN_H, 7)
-        pyxel.rect(0, 60, SCREEN_W, 44, 5)
-        pyxel.text(SCREEN_W // 2 - 44, 68, "THE BACKROOMS", 0)
-        pyxel.text(SCREEN_W // 2 - 26, 80, "- ESCAPE -", 0)
-        pyxel.text(SCREEN_W // 2 - 70, 116, "FIND 2 KEYS AND REACH THE EXIT", 12)
-        pyxel.text(SCREEN_W // 2 - 66, 128, "DON'T LET IT CATCH YOU", 12)
+        pyxel.rect(0, cy - 40, SCREEN_W, 52, 5)
+        self._text_center(cy - 30, "THE BACKROOMS", 0, bold=True)
+        self._text_center(cy - 16, "- ESCAPE -", 0)
+        self._text_center(cy + 28, "FIND 2 KEYS AND REACH THE EXIT", 12)
+        self._text_center(cy + 42, "DON'T LET IT CATCH YOU", 12)
         if (pyxel.frame_count // 30) % 2 == 0:
-            pyxel.text(SCREEN_W // 2 - 44, 144, "PRESS ENTER TO START", 11)
+            self._text_center(cy + 64, "PRESS ENTER TO START", 11)
 
     def _draw_hud(self):
-        # 全体を暗くするオーバーレイ＋周辺減光（ビネット）
-        pyxel.dither(0.25)
-        pyxel.rect(0, 0, SCREEN_W, SCREEN_H, 0)
-        pyxel.dither(1.0)
-        pyxel.dither(0.6)
-        for t in range(5):
-            pyxel.rectb(t, t, SCREEN_W - t * 2, SCREEN_H - t * 2, 0)
-        pyxel.dither(1.0)
-
+        # 走査線（ベタ描き、網々にならないようディザは使わない）
         scan_y = (pyxel.frame_count * 2) % SCREEN_H
-        pyxel.dither(0.2)
-        pyxel.line(0, scan_y, SCREEN_W, scan_y, 11)
-        pyxel.dither(1.0)
+        pyxel.line(0, scan_y, SCREEN_W, scan_y, 9)
 
         # Entity が近いと警告
         if self.entity.distance_to(self.player) < 2.5 and self.play_frames > 180:
@@ -716,7 +723,8 @@ class App:
         # 背景はベタ塗りの黒にして、文字を確実に読めるようにする
         pyxel.rect(0, 0, SCREEN_W, SCREEN_H, 0)
         # パネルの枠
-        px, py, pw, ph = 28, 52, SCREEN_W - 56, 58
+        px, pw, ph = 40, SCREEN_W - 80, 58
+        py = SCREEN_H // 2 - ph // 2
         pyxel.rect(px, py, pw, ph, 1)
         pyxel.rectb(px, py, pw, ph, col)
         pyxel.rectb(px + 1, py + 1, pw - 2, ph - 2, col)
