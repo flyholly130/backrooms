@@ -81,6 +81,47 @@ FLOOR_SHADES = [4, 3, 2, 1, 0]  # 床の距離バンド色（近い→遠い）
 
 EXIT_POS = (14.5, 13.5)  # 脱出口の位置（鍵を2つ集めると開く）
 
+# ---- フロア（階層）設定 ----
+FLOOR_COUNT = 3
+ENTITY_SPEED_MULT = [1.0, 1.3, 1.6]  # フロアごとのEntity速度倍率
+BASE_START = (1.5, 1.5, 0)           # (x, y, angle)
+BASE_ENTITY = (14.5, 7.5)
+BASE_ITEMS = [
+    (5.5, 1.5, "battery"),
+    (1.5, 11.5, "battery"),
+    (9.5, 11.5, "battery"),
+    (13.5, 5.5, "battery"),
+    (5.5, 8.5, "key"),
+    (11.5, 1.5, "key"),
+]
+MAP_W = 16
+MAP_H = 15
+
+
+def transform_point(x, y, floor):
+    """フロアごとのマップ反転に合わせて座標を変換する（到達可能性は保たれる）"""
+    if floor == 2:
+        return (MAP_W - x, y)   # 左右反転
+    if floor == 3:
+        return (x, MAP_H - y)   # 上下反転
+    return (x, y)
+
+
+def transform_angle(a, floor):
+    if floor == 2:
+        return (180 - a) % 360
+    if floor == 3:
+        return (-a) % 360
+    return a
+
+
+def transform_grid(grid, floor):
+    if floor == 2:
+        return [list(reversed(row)) for row in grid]
+    if floor == 3:
+        return [list(row) for row in reversed(grid)]
+    return [list(row) for row in grid]
+
 
 def _pad_axis(axis):
     """ゲームパッドの軸入力を -1.0〜1.0 で返す（デッドゾーン 0.25 付き）"""
@@ -88,11 +129,7 @@ def _pad_axis(axis):
     return 0.0 if abs(v) < 0.25 else v
 
 
-class Map:
-    """迷路データとテクスチャを管理するクラス"""
-
-    def __init__(self):
-        self.grid = [
+BASE_GRID = [
             [1, 1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1],
             [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
             [1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1],
@@ -109,6 +146,13 @@ class Map:
             [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1],
             [1, 1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1],
         ]
+
+
+class Map:
+    """迷路データとテクスチャを管理するクラス（フロアごとに反転バリエーション）"""
+
+    def __init__(self, floor=1):
+        self.grid = transform_grid(BASE_GRID, floor)
         self.height = len(self.grid)
         self.width = len(self.grid[0])
         self._generate_textures()
@@ -327,15 +371,16 @@ class Player:
 class Entity:
     """プレイヤーを追う存在。BFSで最短経路をたどる。"""
 
-    def __init__(self, x, y):
+    def __init__(self, x, y, speed_mult=1.0):
         self.x = x
         self.y = y
         self.path = []
         self.repath_timer = 0
+        self.speed_mult = speed_mult
 
     def update(self, game_map, player):
         # バッテリーが少ないほど速くなる（プレイヤーの速度低下に合わせて調整）
-        speed = 0.024 if player.battery > 20 else 0.036
+        speed = (0.024 if player.battery > 20 else 0.036) * self.speed_mult
 
         self.repath_timer -= 1
         if self.repath_timer <= 0 or not self.path:
@@ -370,7 +415,7 @@ class Camera:
         self.z_buffer = [0.0] * SCREEN_W
 
     @staticmethod
-    def _shade_level(dist, side=0, is_dim=False):
+    def _shade_level(dist, side=0, is_dim=False, bonus=0):
         """距離 → シェード段階 0(明)〜3(暗)。ディザではなく色そのもので暗くする"""
         if dist < 2.5:
             level = 0
@@ -384,6 +429,7 @@ class Camera:
             level += 1
         if is_dim:
             level += 1
+        level += bonus
         return min(3, level)
 
     def _project(self, player, wx, wy):
@@ -400,7 +446,9 @@ class Camera:
         screen_x = int(SCREEN_W / 2 + (center_x / center_z) * fov_scale)
         return screen_x, center_z
 
-    def render(self, player, game_map, items, entity, exit_open):
+    def render(self, player, game_map, items, entity, exit_open, exit_pos=None, shade_bonus=0):
+        if exit_pos is None:
+            exit_pos = EXIT_POS
         horizon = int(SCREEN_H // 2 + player.bob_offset)
         cam_z_offset = player.z * SCREEN_H
 
@@ -420,7 +468,7 @@ class Camera:
             if p <= 0:
                 continue
             row_distance = (eye_scale * SCREEN_H) / p
-            band = self._shade_level(row_distance)
+            band = self._shade_level(row_distance, bonus=shade_bonus)
             idx = band + (1 if is_light_dim else 0)
             pyxel.rect(0, y, SCREEN_W, 1, FLOOR_SHADES[min(len(FLOOR_SHADES) - 1, idx)])
 
@@ -483,7 +531,7 @@ class Camera:
             draw_start = int(-line_height / 2 + horizon + (cam_z_offset / perp_wall_dist))
 
             # 距離に応じてパレット置換で色そのものを暗くする（ディザなし）
-            level = self._shade_level(perp_wall_dist, side=side, is_dim=is_light_dim)
+            level = self._shade_level(perp_wall_dist, side=side, is_dim=is_light_dim, bonus=shade_bonus)
             for src, dst in SHADE_MAPS[level].items():
                 pyxel.pal(src, dst)
             pyxel.blt(
@@ -503,7 +551,7 @@ class Camera:
         for item in items:
             if not item.collected:
                 billboards.append(("item", item.x, item.y, item))
-        billboards.append(("exit", EXIT_POS[0], EXIT_POS[1], exit_open))
+        billboards.append(("exit", exit_pos[0], exit_pos[1], exit_open))
         billboards.append(("entity", entity.x, entity.y, entity))
         billboards.sort(
             key=lambda b: -((b[1] - player.x) ** 2 + (b[2] - player.y) ** 2)
@@ -512,7 +560,7 @@ class Camera:
             if kind == "item":
                 self._render_item(player, obj, horizon, cam_z_offset)
             elif kind == "exit":
-                self._render_exit(player, horizon, cam_z_offset, obj)
+                self._render_exit(player, horizon, cam_z_offset, obj, exit_pos)
             else:
                 self._render_entity(player, obj, horizon, cam_z_offset)
 
@@ -563,8 +611,8 @@ class Camera:
             pyxel.line(x2, y2, x2, y2 + max(2, r // 2), 8)
             pyxel.line(x2 - max(2, r // 2), y2 - max(2, r // 3), x2 - max(2, r // 2), y2, 8)
 
-    def _render_exit(self, player, horizon, cam_z_offset, is_open):
-        proj = self._project(player, EXIT_POS[0], EXIT_POS[1])
+    def _render_exit(self, player, horizon, cam_z_offset, is_open, exit_pos):
+        proj = self._project(player, exit_pos[0], exit_pos[1])
         if proj is None:
             return
         screen_x, center_z = proj
@@ -776,26 +824,38 @@ class App:
         pyxel.sounds[0].set("c4", "p", "7", "n", 8)    # アイテム取得
         pyxel.sounds[1].set("c3e3g3", "t", "7", "n", 12)  # 鍵取得
         pyxel.sounds[2].set("c2", "s", "7", "f", 30)   # ゲームオーバー
-        self.state = "title"  # title / play / clear / over
+        pyxel.sounds[3].set("c2", "t", "7", "n", 6)    # 心拍（接近演出）
+        pyxel.sounds[4].set("g3c4e4g4", "t", "7", "n", 10)  # フロアクリア
+        self.state = "title"  # title / play / next / clear / over
+        self.camera = Camera(fov=64)
+        self._hb_timer = 0
+        self._hb_second = 0
         self.init_game()
         pyxel.run(self.update, self.draw)
 
     def init_game(self):
-        self.map = Map()
-        self.player = Player(x=1.5, y=1.5, angle=0)
-        self.camera = Camera(fov=64)
-        self.entity = Entity(x=14.5, y=7.5)
-        self.items = [
-            Item(x=5.5, y=1.5, item_type="battery"),
-            Item(x=1.5, y=11.5, item_type="battery"),
-            Item(x=9.5, y=11.5, item_type="battery"),
-            Item(x=13.5, y=5.5, item_type="battery"),
-            # 修正: 元コードの鍵 (2.5, 8.5) は壁の中だったので通路へ移動
-            Item(x=5.5, y=8.5, item_type="key"),
-            Item(x=11.5, y=1.5, item_type="key"),
-        ]
         self.play_frames = 0
         self.over_reason = ""
+        self._hb_timer = 0
+        self._hb_second = 0
+        self.load_floor(1)
+
+    def load_floor(self, floor, battery=None):
+        """フロアを構築する。マップはフロアごとに反転し、配置も追従する"""
+        self.floor = floor
+        self.floor_frames = 0
+        self.map = Map(floor=floor)
+        sx, sy = transform_point(BASE_START[0], BASE_START[1], floor)
+        self.player = Player(x=sx, y=sy, angle=transform_angle(BASE_START[2], floor))
+        if battery is not None:
+            self.player.battery = battery
+        ex, ey = transform_point(BASE_ENTITY[0], BASE_ENTITY[1], floor)
+        self.entity = Entity(x=ex, y=ey, speed_mult=ENTITY_SPEED_MULT[floor - 1])
+        self.items = []
+        for ix, iy, itype in BASE_ITEMS:
+            tx, ty = transform_point(ix, iy, floor)
+            self.items.append(Item(x=tx, y=ty, item_type=itype))
+        self.exit_pos = transform_point(EXIT_POS[0], EXIT_POS[1], floor)
         if hasattr(self, "touch"):
             self.touch.run_toggle = False
             self.touch.crouch_toggle = False
@@ -821,12 +881,22 @@ class App:
                 self.state = "play"
             return
 
+        if self.state == "next":
+            if pyxel.btnp(pyxel.KEY_RETURN) or pyxel.btnp(pyxel.KEY_SPACE) or pad_start or self.touch.tapped_edge:
+                # バッテリーは少し回復して引き継ぐ
+                battery = min(100.0, self.player.battery + 20.0)
+                self.load_floor(self.floor + 1, battery=battery)
+                self.state = "play"
+            return
+
         # play
         self.play_frames += 1
+        self.floor_frames += 1
         self.player.update(self.map, self.touch)
         # Entity は少し遅れて動き出す（開始直後の理不尽な接近を防ぐ）
-        if self.play_frames > 180:
+        if self.floor_frames > 180:
             self.entity.update(self.map, self.player)
+        self._update_heartbeat()
 
         for item in self.items:
             if not item.collected:
@@ -840,7 +910,7 @@ class App:
                         self.player.keys += 1
                         pyxel.play(0, 1)
 
-        if self.entity.distance_to(self.player) < 0.45 and self.play_frames > 180:
+        if self.entity.distance_to(self.player) < 0.45 and self.floor_frames > 180:
             self.state = "over"
             self.over_reason = "IT CAUGHT YOU"
             pyxel.play(0, 2)
@@ -853,9 +923,41 @@ class App:
             return
 
         if self.player.keys >= 2:
-            dist_exit = ((self.player.x - EXIT_POS[0]) ** 2 + (self.player.y - EXIT_POS[1]) ** 2) ** 0.5
+            dist_exit = ((self.player.x - self.exit_pos[0]) ** 2 + (self.player.y - self.exit_pos[1]) ** 2) ** 0.5
             if dist_exit < 0.5:
-                self.state = "clear"
+                if self.floor < FLOOR_COUNT:
+                    self.state = "next"
+                    pyxel.play(0, 4)
+                else:
+                    self.state = "clear"
+                    pyxel.play(0, 4)
+
+    def _update_heartbeat(self):
+        """接近演出（音）: Entityが近いほど心拍が速くなる（ドクン・ドクンの2拍）"""
+        if self.floor_frames <= 180:
+            return
+        dist = self.entity.distance_to(self.player)
+        if dist >= 6.0:
+            self._hb_timer = 0
+            self._hb_second = 0
+            return
+        if dist < 1.5:
+            interval = 40
+        elif dist < 2.5:
+            interval = 52
+        elif dist < 4.0:
+            interval = 68
+        else:
+            interval = 88
+        if self._hb_second > 0:
+            self._hb_second -= 1
+            if self._hb_second == 0:
+                pyxel.play(0, 3)
+        self._hb_timer -= 1
+        if self._hb_timer <= 0:
+            pyxel.play(0, 3)
+            self._hb_second = 9
+            self._hb_timer = interval
 
     # ---------- draw ----------
     def draw(self):
@@ -871,13 +973,51 @@ class App:
         if self.state == "over":
             self._draw_center_panel(self.over_reason, 14)
             return
+        if self.state == "next":
+            self._draw_next_panel()
+            return
 
         self.camera.render(
             self.player, self.map, self.items, self.entity,
             exit_open=self.player.keys >= 2,
+            exit_pos=self.exit_pos,
+            shade_bonus=1 if self.floor >= 3 else 0,
         )
         self._draw_hud()
+        self._draw_proximity_fx()
         self.touch.draw()
+
+    def _draw_next_panel(self):
+        pyxel.rect(0, 0, SCREEN_W, SCREEN_H, 0)
+        px, pw, ph = 40, SCREEN_W - 80, 58
+        py = SCREEN_H // 2 - ph // 2
+        pyxel.rect(px, py, pw, ph, 1)
+        pyxel.rectb(px, py, pw, ph, 8)
+        pyxel.rectb(px + 1, py + 1, pw - 2, ph - 2, 8)
+        self._text_center(py + 10, f"FLOOR {self.floor} CLEAR!", 8, bold=True)
+        self._text_center(py + 28, f"NEXT: FLOOR {self.floor + 1} - IT IS FASTER", 14)
+        if (pyxel.frame_count // 30) % 2 == 0:
+            self._text_center(py + 42, "TAP / ENTER: NEXT FLOOR", 11)
+
+    def _draw_proximity_fx(self):
+        """接近演出（画面）: 近いほど画面の縁が赤く脈打ち、ノイズが増える"""
+        if self.floor_frames <= 180:
+            return
+        dist = self.entity.distance_to(self.player)
+        if dist >= 5.0:
+            return
+        intensity = (5.0 - dist) / 5.0  # 0.0〜1.0
+        pulse = 0.6 + 0.4 * pyxel.sin((pyxel.frame_count * 12) % 360)
+        thickness = max(1, int(1 + intensity * 9 * pulse))
+        for t in range(thickness):
+            col = 14 if t % 2 == 0 else 13
+            pyxel.rectb(t, t, SCREEN_W - t * 2, SCREEN_H - t * 2, col)
+        # 静電気ノイズ
+        n = int(intensity * 46)
+        for _ in range(n):
+            pyxel.pset(pyxel.rndi(0, SCREEN_W - 1), pyxel.rndi(0, SCREEN_H - 1), 15)
+        if dist < 2.5:
+            pyxel.text(SCREEN_W // 2 - 20, 6, "!! RUN !!", 14)
 
     def _draw_title(self):
         cy = SCREEN_H // 2
@@ -885,7 +1025,7 @@ class App:
         pyxel.rect(0, cy - 40, SCREEN_W, 52, 5)
         self._text_center(cy - 30, "THE BACKROOMS", 0, bold=True)
         self._text_center(cy - 16, "- ESCAPE -", 0)
-        self._text_center(cy + 28, "FIND 2 KEYS AND REACH THE EXIT", 12)
+        self._text_center(cy + 28, "FIND 2 KEYS, ESCAPE ALL 3 FLOORS", 12)
         self._text_center(cy + 42, "DON'T LET IT CATCH YOU", 12)
         self._text_center(cy + 58, "PAD: L-STICK MOVE / R-STICK TURN / A JUMP", 10)
         self._text_center(cy + 70, "TOUCH: STICK = MOVE + TURN", 10)
@@ -897,16 +1037,13 @@ class App:
         scan_y = (pyxel.frame_count * 2) % SCREEN_H
         pyxel.line(0, scan_y, SCREEN_W, scan_y, 9)
 
-        # Entity が近いと警告
-        if self.entity.distance_to(self.player) < 2.5 and self.play_frames > 180:
-            pyxel.text(SCREEN_W // 2 - 20, 6, "!! RUN !!", 14)
-
         sec = self.play_frames // 60
         pyxel.text(6, 6, f"REC 00:{sec // 60:02}:{sec % 60:02}", 12)
         pyxel.text(6, 16, f"BATTERY: {int(self.player.battery)}%", 11 if self.player.battery > 20 else 14)
         pyxel.text(6, 26, f"KEYS: {self.player.keys} / 2", 8)
+        pyxel.text(6, 36, f"FLOOR: {self.floor} / {FLOOR_COUNT}", 10)
         if self.player.keys >= 2:
-            pyxel.text(6, 36, "GO TO THE EXIT!", 11)
+            pyxel.text(6, 46, "GO TO THE EXIT!", 11)
         if not self.touch.enabled:
             pyxel.text(6, SCREEN_H - 20, "PAD: L-STICK MOVE R-STICK TURN A:JUMP LB/RB:RUN B:CROUCH", 10)
             pyxel.text(6, SCREEN_H - 10, "WASD:MOVE ARROWS:TURN SHIFT:RUN C:CROUCH SPACE:JUMP", 11)
